@@ -20,4 +20,5 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+          cache: false # sem dependências: não há go.sum para cachear
       - run: go run ./cmd/check-coverage -contract https://docs.pinga.api.br/openapi-public.json

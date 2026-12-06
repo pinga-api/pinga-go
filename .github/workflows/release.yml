@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+          cache: false # sem dependências: não há go.sum para cachear
       - name: Tag é semver e bate com pinga.Version
         run: |
           tag="${GITHUB_REF_NAME}"
