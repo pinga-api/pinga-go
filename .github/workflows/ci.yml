@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go: ["1.24", "1.25", "stable"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: Gate de cobertura SDK × contrato (contrato vendorizado)
+        run: go run ./cmd/check-coverage
+      # O módulo não pode ganhar dependência: só biblioteca padrão.
+      - name: Sem dependência externa
+        run: |
+          if grep -q '^require' go.mod || [ -f go.sum ]; then
+            echo "go.mod declara dependência externa" >&2
+            exit 1
+          fi

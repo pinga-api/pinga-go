@@ -1,0 +1,23 @@
+# Roda o gate de cobertura contra o contrato **publicado**, não contra a cópia vendorizada.
+# Falha quando a API ganha (ou perde) uma operação do escopo e o SDK ainda não acompanhou.
+# Para corrigir: `go run ./cmd/sync-contract`, cobrir a operação (ou excluí-la com motivo em
+# sdk-coverage.json) e abrir PR.
+name: contract-drift
+
+on:
+  schedule:
+    - cron: "0 9 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go run ./cmd/check-coverage -contract https://docs.pinga.api.br/openapi-public.json

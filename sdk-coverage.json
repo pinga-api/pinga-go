@@ -1,0 +1,7 @@
+{
+  "$comment": "Gate de cobertura SDK × contrato (scripts/check-coverage.ts). `scope.tags` diz quais seções do openapi-public.json o SDK precisa cobrir por inteiro; uma operação dessas tags só fica sem método com uma entrada em `exclusions`, com motivo.",
+  "scope": {
+    "tags": ["Envio", "Tipos de notificação", "Templates", "Entregas", "Webhooks", "Supressões"]
+  },
+  "exclusions": []
+}
