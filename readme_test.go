@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,8 +57,8 @@ func TestREADMEProgramas(t *testing.T) {
 				t.Fatal(err)
 			}
 			// o bloco começa na linha seguinte à cerca ```go
-			if _, err := parser.ParseFile(token.NewFileSet(), "main.go", m[1], parser.AllErrors); err != nil {
-				t.Fatalf("README.md:%d erro de sintaxe (linhas de main.go contam a partir de %d): %v", line, line+1, err)
+			if err := syntaxErr(m[1], line); err != nil {
+				t.Fatal(err)
 			}
 			bin := filepath.Join(dir, "prog")
 			run := func(timeout time.Duration, what string, cmd func(context.Context) *exec.Cmd) {
@@ -65,10 +66,10 @@ func TestREADMEProgramas(t *testing.T) {
 				defer cancel()
 				out, err := cmd(ctx).CombinedOutput()
 				if ctx.Err() == context.DeadlineExceeded {
-					t.Fatalf("README.md:%d %s excedeu o timeout de %s e foi cancelado:\n%s", line, what, timeout, out)
+					t.Fatalf("README.md:%d %s excedeu o timeout de %s e foi cancelado:\n%s", line, what, timeout, mapLines(string(out), line))
 				}
 				if err != nil {
-					t.Fatalf("README.md:%d %s falhou: %v\n%s", line, what, err, out)
+					t.Fatalf("README.md:%d %s falhou: %v\n%s", line, what, err, mapLines(string(out), line))
 				}
 			}
 			run(2*time.Minute, "compilação", func(ctx context.Context) *exec.Cmd {
@@ -86,5 +87,34 @@ func TestREADMEProgramas(t *testing.T) {
 	}
 	if n < 2 {
 		t.Fatalf("esperava ao menos 2 programas completos no README (primeiro envio e HTML direto), achei %d", n)
+	}
+}
+
+var mainGoRe = regexp.MustCompile(`main\.go:(\d+)`)
+
+// mapLines troca "main.go:N" por "README.md:<cerca+N>": a linha N do bloco é a
+// linha cerca+N do README, pois o código começa logo após a cerca ```go.
+func mapLines(s string, fence int) string {
+	return mainGoRe.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.Atoi(mainGoRe.FindStringSubmatch(m)[1])
+		return "README.md:" + strconv.Itoa(fence+n)
+	})
+}
+
+func syntaxErr(src string, fence int) error {
+	if _, err := parser.ParseFile(token.NewFileSet(), "main.go", src, parser.AllErrors); err != nil {
+		return fmt.Errorf("erro de sintaxe: %s", mapLines(err.Error(), fence))
+	}
+	return nil
+}
+
+func TestLinhaExataDoErro(t *testing.T) {
+	// cerca na linha 10; o erro está na 3ª linha do bloco => README.md:13
+	err := syntaxErr("package main\n\nfunc x( {\n", 10)
+	if err == nil || !strings.Contains(err.Error(), "README.md:13:") {
+		t.Fatalf("esperava README.md:13, veio: %v", err)
+	}
+	if got := mapLines("./main.go:7:2: undefined: x", 20); !strings.HasPrefix(got, "./README.md:27:2:") {
+		t.Fatalf("mapLines: %q", got)
 	}
 }
