@@ -66,10 +66,10 @@ func TestREADMEProgramas(t *testing.T) {
 				defer cancel()
 				out, err := cmd(ctx).CombinedOutput()
 				if ctx.Err() == context.DeadlineExceeded {
-					t.Fatalf("README.md:%d %s excedeu o timeout de %s e foi cancelado:\n%s", line, what, timeout, mapLines(string(out), line))
+					t.Fatalf("README.md:%d %s excedeu o timeout de %s e foi cancelado:\n%s", line, what, timeout, mapLines(string(out), line, strings.Count(m[1], "\n")))
 				}
 				if err != nil {
-					t.Fatalf("README.md:%d %s falhou: %v\n%s", line, what, err, mapLines(string(out), line))
+					t.Fatalf("README.md:%d %s falhou: %v\n%s", line, what, err, mapLines(string(out), line, strings.Count(m[1], "\n")))
 				}
 			}
 			run(2*time.Minute, "compilação", func(ctx context.Context) *exec.Cmd {
@@ -90,20 +90,26 @@ func TestREADMEProgramas(t *testing.T) {
 	}
 }
 
-var mainGoRe = regexp.MustCompile(`main\.go:(\d+)`)
+var mainGoRe = regexp.MustCompile(`(^|[\s/])main\.go:(\d+)`)
 
 // mapLines troca "main.go:N" por "README.md:<cerca+N>": a linha N do bloco é a
 // linha cerca+N do README, pois o código começa logo após a cerca ```go.
-func mapLines(s string, fence int) string {
+// Só reescreve referências reais (início, espaço ou "/" antes) e com N dentro
+// das linhas do bloco (block, quando >0); o resto fica como está.
+func mapLines(s string, fence, block int) string {
 	return mainGoRe.ReplaceAllStringFunc(s, func(m string) string {
-		n, _ := strconv.Atoi(mainGoRe.FindStringSubmatch(m)[1])
-		return "README.md:" + strconv.Itoa(fence+n)
+		sub := mainGoRe.FindStringSubmatch(m)
+		n, err := strconv.Atoi(sub[2])
+		if err != nil || n < 1 || (block > 0 && n > block) {
+			return m
+		}
+		return sub[1] + "README.md:" + strconv.Itoa(fence+n)
 	})
 }
 
 func syntaxErr(src string, fence int) error {
 	if _, err := parser.ParseFile(token.NewFileSet(), "main.go", src, parser.AllErrors); err != nil {
-		return fmt.Errorf("erro de sintaxe: %s", mapLines(err.Error(), fence))
+		return fmt.Errorf("erro de sintaxe: %s", mapLines(err.Error(), fence, strings.Count(src, "\n")))
 	}
 	return nil
 }
@@ -114,7 +120,28 @@ func TestLinhaExataDoErro(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "README.md:13:") {
 		t.Fatalf("esperava README.md:13, veio: %v", err)
 	}
-	if got := mapLines("./main.go:7:2: undefined: x", 20); !strings.HasPrefix(got, "./README.md:27:2:") {
+	if got := mapLines("./main.go:7:2: undefined: x", 20, 0); !strings.HasPrefix(got, "./README.md:27:2:") {
 		t.Fatalf("mapLines: %q", got)
+	}
+}
+
+func TestMapLinesFronteiraEIntervalo(t *testing.T) {
+	casos := []struct {
+		nome, in     string
+		fence, block int
+		want         string
+	}{
+		{"valida", "main.go:26: x", 28, 40, "README.md:54: x"},
+		{"com ./", "./main.go:7:2: y", 20, 10, "./README.md:27:2: y"},
+		{"prefixo xmain", "xmain.go:4", 28, 40, "xmain.go:4"},
+		{"fora do bloco", "main.go:999", 28, 40, "main.go:999"},
+		{"overflow", "main.go:99999999999999999999", 28, 40, "main.go:99999999999999999999"},
+		{"zero", "main.go:0", 28, 40, "main.go:0"},
+		{"ultima linha", "main.go:40", 28, 40, "README.md:68"},
+	}
+	for _, c := range casos {
+		if got := mapLines(c.in, c.fence, c.block); got != c.want {
+			t.Errorf("%s: mapLines(%q) = %q, quero %q", c.nome, c.in, got, c.want)
+		}
 	}
 }
