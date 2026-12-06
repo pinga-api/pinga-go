@@ -1,0 +1,86 @@
+# Publica uma versão quando uma tag semântica `v<versão>` é empurrada. Só por tag: sem
+# workflow_dispatch.
+#
+# Go não tem registry com upload: o módulo é servido pelo proxy (proxy.golang.org) a partir da
+# tag do repositório. O job `verify` confere a tag e roda as verificações sem permissão de
+# escrita; o job `release` roda no environment `release` (aprovação manual configurada nas
+# regras do environment), gera o atestado de proveniência por OIDC e publica o release.
+#
+# Sem token de longa duração: o atestado usa o token OIDC do próprio job (`id-token: write` só
+# nele) e o release usa o GITHUB_TOKEN efêmero. Nenhum segredo é configurado no repositório.
+#
+# PENDENTE (não verificado): o environment `release` com revisores obrigatórios precisa ser criado
+# nas configurações do repositório antes da primeira tag; a indexação no proxy do Go e o atestado
+# OIDC só serão comprovados no primeiro release real.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false # sem dependências: não há go.sum para cachear
+      - name: Tag é semver e bate com pinga.Version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Tag ${tag} não é semver (vX.Y.Z)" >&2
+            exit 1
+          fi
+          version="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' version.go)"
+          if [ "v${version}" != "${tag}" ]; then
+            echo "Tag ${tag} não corresponde a pinga.Version (${version})" >&2
+            exit 1
+          fi
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go run ./cmd/check-coverage
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Arquivo do módulo
+        run: |
+          git archive --format=zip --prefix="pinga-go-${GITHUB_REF_NAME}/" -o "pinga-go-${GITHUB_REF_NAME}.zip" "${GITHUB_REF_NAME}"
+          sha256sum "pinga-go-${GITHUB_REF_NAME}.zip" > "pinga-go-${GITHUB_REF_NAME}.zip.sha256"
+      - name: Atestado de proveniência (OIDC)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: pinga-go-${{ github.ref_name }}.zip
+      - name: Release no GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "${GITHUB_REF_NAME}" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --verify-tag --generate-notes ${prerelease} \
+            "pinga-go-${GITHUB_REF_NAME}.zip" "pinga-go-${GITHUB_REF_NAME}.zip.sha256"
+      - name: Indexa a versão no proxy do Go
+        run: GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m "github.com/pinga-api/pinga-go@${GITHUB_REF_NAME}"
