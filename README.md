@@ -61,13 +61,34 @@ O mesmo programa está em [`examples/first-send`](examples/first-send/main.go).
 Envio com HTML direto, sem template:
 
 ```go
-_, err = client.Emails.Send(ctx, &pinga.SendEmailParams{
-	From:     &pinga.Address{Address: "no-reply@suaempresa.com.br", Name: pinga.String("Sua Empresa")},
-	To:       &pinga.Address{Address: "ana@exemplo.com.br"},
-	Subject:  "Seu recibo",
-	HTML:     "<p>Obrigado pela compra.</p>",
-	Category: "transactional",
-})
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	pinga "github.com/pinga-api/pinga-go"
+)
+
+func main() {
+	client, err := pinga.NewClient()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	res, err := client.Emails.Send(context.Background(), &pinga.SendEmailParams{
+		From:     &pinga.Address{Address: "no-reply@suaempresa.com.br", Name: pinga.String("Sua Empresa")},
+		To:       &pinga.Address{Address: "ana@exemplo.com.br"},
+		Subject:  "Seu recibo",
+		HTML:     "<p>Obrigado pela compra.</p>",
+		Category: "transactional",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(res.DeliveryID, res.Status)
+}
 ```
 
 ## Recursos
