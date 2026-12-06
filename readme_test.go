@@ -1,7 +1,10 @@
 package pinga_test
 
 import (
+	"context"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var goBlockRe = regexp.MustCompile("(?s)```go\n(.*?)```")
@@ -36,23 +40,48 @@ func TestREADMEProgramas(t *testing.T) {
 		n++
 		line := strings.Count(string(readme[:strings.Index(string(readme), m[0])]), "\n") + 1
 		t.Run(fmt.Sprintf("bloco%d_linha%d", i+1, line), func(t *testing.T) {
-			dir, err := os.MkdirTemp(".", ".readme-")
+			root, err := os.Getwd()
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer os.RemoveAll(dir)
-			if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(m[1]), 0o600); err != nil {
+			// Fonte e binário ficam em t.TempDir(), fora do repositório; o módulo
+			// temporário aponta para o código local via replace.
+			dir := t.TempDir()
+			gomod := fmt.Sprintf("module readmeprog\n\ngo 1.24\n\nrequire github.com/pinga-api/pinga-go v0.0.0\n\nreplace github.com/pinga-api/pinga-go => %s\n", root)
+			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			bin := filepath.Join(t.TempDir(), "prog")
-			if out, err := exec.Command("go", "build", "-o", bin, "./"+dir).CombinedOutput(); err != nil {
-				t.Fatalf("README.md:%d não compila:\n%s", line, out)
+			src := filepath.Join(dir, "main.go")
+			if err := os.WriteFile(src, []byte(m[1]), 0o600); err != nil {
+				t.Fatal(err)
 			}
-			cmd := exec.Command(bin)
-			cmd.Env = append(os.Environ(), "PINGA_API_KEY=pg_test_readmereadmereadme1234", "PINGA_BASE_URL="+srv.URL)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("README.md:%d falhou ao rodar: %v\n%s", line, err, out)
+			// o bloco começa na linha seguinte à cerca ```go
+			if _, err := parser.ParseFile(token.NewFileSet(), "main.go", m[1], parser.AllErrors); err != nil {
+				t.Fatalf("README.md:%d erro de sintaxe (linhas de main.go contam a partir de %d): %v", line, line+1, err)
 			}
+			bin := filepath.Join(dir, "prog")
+			run := func(timeout time.Duration, what string, cmd func(context.Context) *exec.Cmd) {
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				out, err := cmd(ctx).CombinedOutput()
+				if ctx.Err() == context.DeadlineExceeded {
+					t.Fatalf("README.md:%d %s excedeu o timeout de %s e foi cancelado:\n%s", line, what, timeout, out)
+				}
+				if err != nil {
+					t.Fatalf("README.md:%d %s falhou: %v\n%s", line, what, err, out)
+				}
+			}
+			run(2*time.Minute, "compilação", func(ctx context.Context) *exec.Cmd {
+				c := exec.CommandContext(ctx, "go", "build", "-o", bin, ".")
+				c.Dir = dir
+				c.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+				return c
+			})
+			run(30*time.Second, "execução", func(ctx context.Context) *exec.Cmd {
+				c := exec.CommandContext(ctx, bin)
+				c.Env = append(os.Environ(), "PINGA_API_KEY=pg_test_readmereadmereadme1234", "PINGA_BASE_URL="+srv.URL)
+				return c
+			})
 		})
 	}
 	if n < 2 {
