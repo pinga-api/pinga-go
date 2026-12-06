@@ -50,7 +50,7 @@ type Client struct {
 	Suppressions  *SuppressionsService
 
 	baseURL        string
-	apiKey         string
+	apiKey         secret
 	maxRetries     int
 	timeout        time.Duration
 	httpClient     *http.Client
@@ -63,7 +63,7 @@ type Client struct {
 type Option func(*Client)
 
 // WithAPIKey define a API key (`pg_live_...` ou `pg_test_...`). Sem ela, vale PINGA_API_KEY.
-func WithAPIKey(key string) Option { return func(c *Client) { c.apiKey = key } }
+func WithAPIKey(key string) Option { return func(c *Client) { c.apiKey = secret(key) } }
 
 // WithBaseURL troca a URL da API. Padrão: PINGA_BASE_URL ou https://api.pinga.api.br.
 func WithBaseURL(u string) Option { return func(c *Client) { c.baseURL = u } }
@@ -95,10 +95,14 @@ func NewClient(opts ...Option) (*Client, error) {
 		opt(c)
 	}
 	if c.apiKey == "" {
-		c.apiKey = os.Getenv("PINGA_API_KEY")
+		c.apiKey = secret(os.Getenv("PINGA_API_KEY"))
 	}
 	if c.apiKey == "" {
 		return nil, errors.New("pinga: API key ausente: use WithAPIKey ou defina PINGA_API_KEY")
+	}
+	if !apiKeyPattern.MatchString(string(c.apiKey)) {
+		// A mensagem nunca repete a chave.
+		return nil, errors.New("pinga: API key inválida: só caracteres ASCII visíveis, sem espaço nem quebra de linha")
 	}
 	if c.baseURL == "" {
 		c.baseURL = os.Getenv("PINGA_BASE_URL")
@@ -107,6 +111,9 @@ func NewClient(opts ...Option) (*Client, error) {
 		c.baseURL = DefaultBaseURL
 	}
 	c.baseURL = strings.TrimRight(c.baseURL, "/")
+	if err := validateBaseURL(c.baseURL); err != nil {
+		return nil, err
+	}
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{}
 	}
@@ -120,6 +127,61 @@ func NewClient(opts ...Option) (*Client, error) {
 	c.Webhooks = &WebhooksService{c}
 	c.Suppressions = &SuppressionsService{c}
 	return c, nil
+}
+
+var apiKeyPattern = regexp.MustCompile(`\A[\x21-\x7E]+\z`)
+
+// validateBaseURL exige https (http só em loopback: 127.0.0.1, ::1 ou localhost exato), sem
+// credenciais, query nem fragmento: a URL recebe o header Authorization.
+func validateBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return errors.New("pinga: base URL inválida")
+	}
+	if u.User != nil {
+		return errors.New("pinga: base URL não pode ter credenciais (user:senha@)")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return errors.New("pinga: base URL não pode ter query nem fragmento")
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		switch u.Hostname() {
+		case "127.0.0.1", "::1", "localhost":
+			return nil
+		}
+		return errors.New("pinga: base URL precisa ser https (http só em loopback)")
+	}
+	return errors.New("pinga: base URL precisa ser https")
+}
+
+// secret guarda a API key e se redige em qualquer formatação, mesmo quando o Client é
+// formatado por valor ou dentro de outra struct.
+type secret string
+
+func (secret) String() string               { return "[REDACTED]" }
+func (secret) GoString() string             { return `"[REDACTED]"` }
+func (secret) Format(f fmt.State, _ rune)   { _, _ = io.WriteString(f, "[REDACTED]") }
+func (secret) MarshalText() ([]byte, error) { return []byte("[REDACTED]"), nil }
+
+// String redige a API key: o Client pode ir parar em log sem vazar a chave.
+// Receptor por valor: vale para *Client e para Client formatado por valor.
+func (c Client) String() string {
+	return fmt.Sprintf("pinga.Client{baseURL: %q, apiKey: [REDACTED]}", c.baseURL)
+}
+
+// GoString redige a API key em %#v.
+func (c Client) GoString() string { return c.String() }
+
+// Format redige a API key em qualquer verbo (%v, %+v, %#v, %s, %q...).
+func (c Client) Format(f fmt.State, verb rune) {
+	if verb == 'q' {
+		fmt.Fprintf(f, "%q", c.String())
+		return
+	}
+	_, _ = io.WriteString(f, c.String())
 }
 
 // BaseURL devolve a URL da API em uso, sem barra final.
@@ -196,7 +258,7 @@ func (c *Client) request(ctx context.Context, operationID string, args call, out
 	for k, v := range cfg.headers {
 		headers[k] = append([]string(nil), v...)
 	}
-	headers.Set("Authorization", "Bearer "+c.apiKey)
+	headers.Set("Authorization", "Bearer "+string(c.apiKey))
 	// Uma chave por chamada lógica, decidida antes do laço: toda retentativa reusa a mesma, e é
 	// isso que impede o reenvio de virar um segundo email.
 	if spec.Idempotent {
@@ -358,6 +420,10 @@ func backoff(attempt int) time.Duration {
 
 var retryAfterSeconds = regexp.MustCompile(`^\d+(\.\d+)?$`)
 
+// retryAfterTooLong é o valor devolvido para Retry-After acima do teto: maior que maxRetryAfter,
+// o que faz o erro subir sem retentativa, e sempre representável em time.Duration.
+const retryAfterTooLong = maxRetryAfter + time.Second
+
 // parseRetryAfter lê Retry-After em segundos ou como data HTTP.
 func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	v := strings.TrimSpace(value)
@@ -365,15 +431,22 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 		return 0, false
 	}
 	if retryAfterSeconds.MatchString(v) {
+		// Compara em segundos antes de converter: valor enorme estouraria time.Duration.
 		secs, err := strconv.ParseFloat(v, 64)
-		if err != nil {
+		if err != nil || math.IsInf(secs, 0) || math.IsNaN(secs) || secs < 0 {
 			return 0, false
+		}
+		if secs > maxRetryAfter.Seconds() {
+			return retryAfterTooLong, true
 		}
 		return time.Duration(math.Ceil(secs*1000)) * time.Millisecond, true
 	}
 	t, err := http.ParseTime(v)
 	if err != nil {
 		return 0, false
+	}
+	if t.After(now.Add(maxRetryAfter)) {
+		return retryAfterTooLong, true
 	}
 	return max(0, t.Sub(now)), true
 }

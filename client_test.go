@@ -3,6 +3,7 @@ package pinga
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -228,7 +229,7 @@ func TestRetryAfterHTTPDate(t *testing.T) {
 
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	cases := map[string]time.Duration{"0": 0, "1.5": 1500 * time.Millisecond, "120": 120 * time.Second, "Sat, 05 Dec 2026 12:00:30 GMT": 30 * time.Second, "Sat, 05 Dec 2026 11:00:00 GMT": 0}
+	cases := map[string]time.Duration{"0": 0, "1.5": 1500 * time.Millisecond, "60": 60 * time.Second, "120": retryAfterTooLong, "9999999999": retryAfterTooLong, "99999999999999999999999": retryAfterTooLong, "Sat, 05 Dec 2099 12:00:00 GMT": retryAfterTooLong, "Sat, 05 Dec 2026 12:00:30 GMT": 30 * time.Second, "Sat, 05 Dec 2026 11:00:00 GMT": 0}
 	for in, want := range cases {
 		got, ok := parseRetryAfter(in, now)
 		if !ok || got != want {
@@ -494,5 +495,68 @@ func TestUUIDv4(t *testing.T) {
 		if u := newUUID(); !uuidRe.MatchString(u) {
 			t.Fatalf("uuid = %q", u)
 		}
+	}
+}
+
+func TestHugeRetryAfterReturns429WithoutRetry(t *testing.T) {
+	for _, v := range []string{"9999999999", "99999999999999999999999"} {
+		f := newFakeAPI(t, reply{status: 429, body: `{}`, headers: map[string]string{"Retry-After": v}})
+		c, s := newTestClient(t, f)
+		_, err := c.Deliveries.Get(context.Background(), "x")
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Status != 429 || len(f.requests()) != 1 || len(s.d) != 0 {
+			t.Errorf("%s: err = %v, tentativas = %d, esperas = %v", v, err, len(f.requests()), s.d)
+		}
+	}
+}
+
+func TestClientFormattingRedactsKey(t *testing.T) {
+	c, err := NewClient(WithAPIKey("pg_live_SECRETSECRET"), WithBaseURL("https://api.pinga.api.br"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+		for _, arg := range []any{c, *c, struct{ C *Client }{c}} {
+			out := fmt.Sprintf(verb, arg)
+			if strings.Contains(out, "SECRET") {
+				t.Errorf("%s de %T vazou a chave: %s", verb, arg, out)
+			}
+		}
+	}
+	if !strings.Contains(c.String(), "REDACTED") {
+		t.Errorf("String() = %q", c.String())
+	}
+}
+
+func TestValidatesAPIKey(t *testing.T) {
+	for _, k := range []string{"pg_live_x\n", "not a key", "pg_live_\tx", "pg_live_ç"} {
+		_, err := NewClient(WithAPIKey(k), WithBaseURL("https://api.pinga.api.br"))
+		if err == nil {
+			t.Errorf("%q aceita", k)
+			continue
+		}
+		if strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "pg_live") {
+			t.Errorf("mensagem repete a chave: %v", err)
+		}
+	}
+}
+
+func TestValidatesBaseURL(t *testing.T) {
+	bad := []string{"http://evil.com", "https://user:pw@x.com", "https://localhost.evil.com?x=1#f", "http://localhost.evil.com",
+		"https://x.com?a=1", "https://x.com#f", "ftp://x.com", "x.com", "https://", "http://127.0.0.2"}
+	for _, u := range bad {
+		if _, err := NewClient(WithAPIKey("k"), WithBaseURL(u)); err == nil {
+			t.Errorf("%q aceita", u)
+		}
+	}
+	good := []string{"https://api.pinga.api.br", "https://x.com/base/", "http://localhost:8080", "http://127.0.0.1:9", "http://[::1]:8080"}
+	for _, u := range good {
+		if _, err := NewClient(WithAPIKey("k"), WithBaseURL(u)); err != nil {
+			t.Errorf("%q recusada: %v", u, err)
+		}
+	}
+	t.Setenv("PINGA_BASE_URL", "http://evil.com")
+	if _, err := NewClient(WithAPIKey("k")); err == nil {
+		t.Error("PINGA_BASE_URL http aceita")
 	}
 }

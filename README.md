@@ -228,7 +228,9 @@ Erros que nascem no SDK, sem resposta da API, têm `Status` `0` e `Type` em
 `pinga.ErrTypeConnection`, `ErrTypeTimeout`, `ErrTypeAborted` (o `ctx` foi cancelado ou venceu;
 `errors.Is(err, context.Canceled)` funciona) e `ErrTypeInvalidResponse`.
 
-A API key nunca aparece em mensagem de erro.
+A API key nunca aparece em mensagem de erro, nem ao formatar o cliente (`fmt.Printf("%+v", client)`
+imprime `[REDACTED]`). `NewClient` recusa chave com espaço ou caracteres de controle e base URL que
+não seja https (http só em `localhost`, `127.0.0.1` e `::1`), com credenciais, query ou fragmento.
 
 ## Compatibilidade
 
@@ -239,13 +241,14 @@ dois.
 ## Segurança pós-quântica
 
 A postura da Pinga sobre criptografia pós-quântica (TLS, assinatura de webhook e chaves) está em
-[docs.pinga.api.br/docs](https://docs.pinga.api.br/docs).
+[docs.pinga.api.br/seguranca-pos-quantica](https://docs.pinga.api.br/seguranca-pos-quantica).
 
 ## Versões
 
 Cada versão é uma tag semântica (`vX.Y.Z`) neste repositório, servida pelo proxy do Go. O
-workflow `release` confere que a tag bate com `pinga.Version`, roda as verificações e publica o
-release com atestado de proveniência gerado por OIDC, sem token de longa duração.
+workflow `release` (só por tag) confere que a tag bate com `pinga.Version`, roda as verificações e,
+depois da aprovação no environment `release`, publica o release com atestado de proveniência gerado
+por OIDC, sem token de longa duração. O environment e a primeira publicação ainda estão pendentes.
 
 ## Desenvolvimento
 
