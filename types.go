@@ -101,6 +101,48 @@ type SendEmailResponse struct {
 	BlockedReason *string `json:"blocked_reason,omitempty"`
 }
 
+// ---- Validação de endereço
+
+// Valores de EmailValidation.Result. A API pode acrescentar valores: trate o desconhecido como
+// EmailValidationUnknown.
+const (
+	// EmailValidationDeliverable: o endereço passa nas mesmas regras que o envio aplica.
+	EmailValidationDeliverable = "deliverable"
+	// EmailValidationUndeliverable: o envio para este endereço seria recusado. Veja Reason.
+	EmailValidationUndeliverable = "undeliverable"
+	// EmailValidationUnknown: não foi possível concluir agora (por exemplo, falha temporária de
+	// DNS). Não bloqueie o cadastro por isso.
+	EmailValidationUnknown = "unknown"
+)
+
+// Valores de EmailValidation.Reason. A API pode acrescentar valores.
+const (
+	// EmailValidationReasonInvalidSyntax: o endereço não é sintaticamente válido.
+	EmailValidationReasonInvalidSyntax = "invalid_syntax"
+	// EmailValidationReasonLikelyTypo: o domínio parece erro de digitação; veja Suggestion.
+	EmailValidationReasonLikelyTypo = "likely_typo"
+	// EmailValidationReasonUndeliverableDomain: o domínio não recebe email (sem MX).
+	EmailValidationReasonUndeliverableDomain = "undeliverable_domain"
+)
+
+// ValidateEmailParams é o corpo de Emails.Validate.
+type ValidateEmailParams struct {
+	Email string `json:"email"`
+}
+
+// EmailValidation é a resposta (200) de Emails.Validate. Endereço recusável é resposta normal,
+// não erro.
+type EmailValidation struct {
+	Email string `json:"email"`
+	// Result é um dos EmailValidation* (deliverable, undeliverable, unknown).
+	Result string `json:"result"`
+	// Reason explica a recusa (EmailValidationReason*); nil quando não há motivo.
+	Reason *string `json:"reason"`
+	// Suggestion é o endereço provavelmente pretendido, quando o domínio parece erro de
+	// digitação; nil quando não há sugestão.
+	Suggestion *string `json:"suggestion"`
+}
+
 // ---- Tipos de notificação
 
 // NotificationChannel liga um canal a um template.

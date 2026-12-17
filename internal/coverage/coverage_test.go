@@ -219,7 +219,7 @@ func TestSDKIsGreenAgainstVendoredContract(t *testing.T) {
 		b, _ := os.ReadFile(f)
 		sources = append(sources, string(b))
 	}
-	if n := len(FindUsedOperations(sources)); n != 42 {
-		t.Errorf("métodos do SDK chamam %d operações, esperava 42", n)
+	if n := len(FindUsedOperations(sources)); n != 43 {
+		t.Errorf("métodos do SDK chamam %d operações, esperava 43", n)
 	}
 }

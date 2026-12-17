@@ -95,14 +95,14 @@ func main() {
 
 | Recurso | Métodos |
 |---|---|
-| `client.Emails` | `Send` |
+| `client.Emails` | `Send`, `Validate` |
 | `client.Notifications` | `Create`, `List`, `Get`, `Update`, `Delete`, `Trigger` |
 | `client.Templates` | `Create`, `List`, `Get`, `GetBySlug`, `Update`, `Delete`, `DeletionPreflight`, `ListVersions`, `Publish`, `DiscardDraft`, `Archive`, `Unarchive`, `Preview`, `DiffVersion`, `RestoreVersion`, `Export`, `ExportVersion`, `Import` |
 | `client.Deliveries` | `List`, `Get`, `Resend`, `ListWebhookAttempts` |
 | `client.Webhooks` | `Create`, `List`, `Get`, `Update`, `Delete`, `RotateSecret`, `Test`, `ListAttempts`, `Reactivate`, `ReplayFailed`, `VerifySignature`, `ConstructEvent` |
 | `client.Suppressions` | `Create`, `List`, `Delete` |
 
-São as 42 operações do núcleo transacional. Os campos JSON são os do wire, em `snake_case`, iguais
+São as 43 operações do núcleo transacional. Os campos JSON são os do wire, em `snake_case`, iguais
 aos da [referência da API](https://docs.pinga.api.br/referencia/envio/emails/post). Campo opcional
 de request é ponteiro; use `pinga.String`, `pinga.Bool` e `pinga.Int`. Campanhas, listas de
 contatos, segmentos e domínios remetentes entram numa versão seguinte.
@@ -121,6 +121,34 @@ _, err = client.Templates.Publish(ctx, templateID, &pinga.PublishTemplateParams{
 // Status de uma entrega
 delivery, err := client.Deliveries.Get(ctx, res.DeliveryID)
 ```
+
+## Validação de endereço no cadastro
+
+`Emails.Validate` confere um endereço com as mesmas regras que o envio aplica, sem enviar nem gravar
+nada. Use no formulário de cadastro, antes de salvar o email:
+
+```go
+v, err := client.Emails.Validate(ctx, "ana@gmial.com")
+if err != nil {
+	return err // 422 (email vazio), autenticação, escopo ou limite de taxa
+}
+switch v.Result {
+case pinga.EmailValidationUndeliverable:
+	if v.Suggestion != nil {
+		return fmt.Errorf("você quis dizer %s?", *v.Suggestion)
+	}
+	return errors.New("este email não pode receber mensagens")
+default:
+	// deliverable, unknown (falha temporária) ou valor novo da API: aceite o cadastro
+}
+```
+
+- endereço recusável é resposta normal, não erro: `Result` é `undeliverable` e `Reason` diz o
+  motivo (`invalid_syntax`, `likely_typo` ou `undeliverable_domain`);
+- `unknown` quer dizer que não deu para concluir agora; não bloqueie o cadastro por isso;
+- a resposta não revela se o endereço está suprimido;
+- a chamada não leva `Idempotency-Key` e, como toda escrita sem chave, não é retentada pelo SDK.
+  Uma chave de escopo `send` basta.
 
 ## Paginação
 
