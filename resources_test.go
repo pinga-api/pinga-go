@@ -3,6 +3,7 @@ package pinga
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
@@ -16,6 +17,7 @@ func allCalls(c *Client) []func(ctx context.Context) error {
 	e := func(_ any, err error) error { return err }
 	return []func(ctx context.Context) error{
 		func(ctx context.Context) error { return e(c.Emails.Send(ctx, sendParams())) },
+		func(ctx context.Context) error { return e(c.Emails.Validate(ctx, "a@b.c")) },
 
 		func(ctx context.Context) error {
 			return e(c.Notifications.Create(ctx, &CreateNotificationTypeParams{Slug: "s", Name: "n"}))
@@ -103,8 +105,8 @@ func TestResourcesCoverRegistryOnceEach(t *testing.T) {
 			t.Errorf("%s chamada %d vezes", id, hits[id])
 		}
 	}
-	if len(Operations) != 42 {
-		t.Errorf("registro tem %d operações, o núcleo tem 42", len(Operations))
+	if len(Operations) != 43 {
+		t.Errorf("registro tem %d operações, o núcleo tem 43", len(Operations))
 	}
 }
 
@@ -229,4 +231,78 @@ func TestSendEmailBodyIsWireFormat(t *testing.T) {
 	if _, ok := got["template"]; ok {
 		t.Error("campo vazio não devia ir no corpo")
 	}
+}
+
+func TestEmailsValidate(t *testing.T) {
+	cases := []struct {
+		name, body         string
+		result             string
+		reason, suggestion *string
+	}{
+		{"deliverable", `{"email":"ana@exemplo.com.br","result":"deliverable","reason":null,"suggestion":null}`,
+			EmailValidationDeliverable, nil, nil},
+		{"undeliverable com sugestão", `{"email":"ana@gmial.com","result":"undeliverable","reason":"likely_typo","suggestion":"ana@gmail.com"}`,
+			EmailValidationUndeliverable, String(EmailValidationReasonLikelyTypo), String("ana@gmail.com")},
+		{"undeliverable sem MX", `{"email":"ana@semmx.invalid","result":"undeliverable","reason":"undeliverable_domain","suggestion":null}`,
+			EmailValidationUndeliverable, String(EmailValidationReasonUndeliverableDomain), nil},
+		{"unknown", `{"email":"ana@exemplo.com.br","result":"unknown","reason":null,"suggestion":null}`,
+			EmailValidationUnknown, nil, nil},
+		{"valor novo da API não é erro", `{"email":"ana@exemplo.com.br","result":"risky","reason":"catch_all","suggestion":null,"campo_novo":1}`,
+			"risky", String("catch_all"), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPI(t, reply{status: 200, body: tc.body})
+			c, _ := newTestClient(t, f)
+			got, err := c.Emails.Validate(context.Background(), "ana@exemplo.com.br")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Result != tc.result || !equalPtr(got.Reason, tc.reason) || !equalPtr(got.Suggestion, tc.suggestion) {
+				t.Errorf("resposta = %+v", got)
+			}
+			r := f.requests()[0]
+			if r.Method != "POST" || r.Path != "/v1/emails/validate" || r.Body != `{"email":"ana@exemplo.com.br"}` {
+				t.Errorf("requisição = %s %s %s", r.Method, r.Path, r.Body)
+			}
+			if k := r.Header.Get("Idempotency-Key"); k != "" {
+				t.Errorf("Idempotency-Key = %q, a validação não grava nada", k)
+			}
+		})
+	}
+}
+
+func TestEmailsValidateRejectsIdempotencyKey(t *testing.T) {
+	f := newFakeAPI(t)
+	c, _ := newTestClient(t, f)
+	if _, err := c.Emails.Validate(context.Background(), "a@b.c", WithIdempotencyKey("k")); err == nil {
+		t.Fatal("esperava erro: validateEmail não aceita Idempotency-Key")
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("%d requisições, esperava nenhuma", n)
+	}
+}
+
+func TestEmailsValidate422IsTypedError(t *testing.T) {
+	body := `{"type":"https://pinga.api.br/errors/validation","title":"Requisição inválida","status":422,"errors":{"email":["obrigatório"]}}`
+	f := newFakeAPI(t, reply{status: 422, body: body})
+	c, _ := newTestClient(t, f)
+	res, err := c.Emails.Validate(context.Background(), "")
+	var perr *Error
+	if res != nil || !errors.As(err, &perr) {
+		t.Fatalf("res = %v, err = %v", res, err)
+	}
+	if perr.Status != 422 || perr.Type != "https://pinga.api.br/errors/validation" || len(perr.FieldErrors()["email"]) != 1 {
+		t.Errorf("erro = %+v", perr)
+	}
+	if n := len(f.requests()); n != 1 {
+		t.Errorf("%d requisições, 422 não se retenta", n)
+	}
+}
+
+func equalPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

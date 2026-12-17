@@ -20,7 +20,8 @@ type OperationSpec struct {
 // Operations é o registro único de operações cobertas pelo SDK.
 var Operations = map[string]OperationSpec{
 	// Envio
-	"sendEmail": {"POST", "/v1/emails", true},
+	"sendEmail":     {"POST", "/v1/emails", true},
+	"validateEmail": {"POST", "/v1/emails/validate", false},
 
 	// Tipos de notificação
 	"createNotificationType": {"POST", "/v1/notifications", true},
